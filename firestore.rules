@@ -1,18 +1,53 @@
-
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-
     function isSignedIn() {
       return request.auth != null;
     }
-    
-    function isGroupMember(groupId) {
-      return exists(/databases/$(database)/documents/group_members/$(groupId + '_' + request.auth.uid));
+
+    function groupPath(groupId) {
+      return /databases/$(database)/documents/groups/$(groupId);
     }
-    
+
+    function memberPath(groupId, uid) {
+      return /databases/$(database)/documents/group_members/$(groupId + '_' + uid);
+    }
+
+    function invitePath(code) {
+      return /databases/$(database)/documents/invites/$(code);
+    }
+
+    function isGroupMember(groupId) {
+      return isSignedIn() && exists(memberPath(groupId, request.auth.uid));
+    }
+
     function isGroupAdmin(groupId) {
-       return get(/databases/$(database)/documents/groups/$(groupId)).data.adminId == request.auth.uid;
+      return isGroupMember(groupId) && get(groupPath(groupId)).data.adminId == request.auth.uid;
+    }
+
+    function validCode(code) {
+      return code is string && code.matches('^[0-9A-F]{32}$');
+    }
+
+    function validMembership(memberId, data) {
+      return data.keys().hasOnly(['userId', 'groupId', 'name', 'isAdmin', 'inviteCode', 'joinedAt'])
+        && data.userId == request.auth.uid
+        && data.groupId is string
+        && memberId == data.groupId + '_' + data.userId
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 80
+        && data.joinedAt is int;
+    }
+
+    function hasValidInvite(data) {
+      return !data.isAdmin && validCode(data.inviteCode)
+        && get(invitePath(data.inviteCode)).data.groupId == data.groupId
+        && get(groupPath(data.groupId)).data.inviteCode == data.inviteCode;
+    }
+
+    function isCreatingOwnGroup(data) {
+      return data.isAdmin == true && data.inviteCode == ''
+        && !exists(groupPath(data.groupId))
+        && getAfter(groupPath(data.groupId)).data.adminId == request.auth.uid;
     }
 
     match /users/{userId} {
@@ -20,25 +55,72 @@ service cloud.firestore {
     }
 
     match /groups/{groupId} {
-      // Allow read if member OR if searching for invite (requires query match rule in prod but 'isSignedIn' is sufficient for MVP join flow)
-      allow read: if isSignedIn();
-      allow create: if isSignedIn();
-      allow update: if isSignedIn() && isGroupAdmin(groupId);
+      allow get: if isGroupMember(groupId);
+      allow create: if isSignedIn()
+        && groupId.matches('^[a-zA-Z0-9]{20}$')
+        && request.resource.data.keys().hasOnly(['id', 'name', 'timezone', 'adminId', 'inviteCode'])
+        && request.resource.data.id == groupId
+        && request.resource.data.adminId == request.auth.uid
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 80
+        && request.resource.data.timezone == 'Asia/Muscat'
+        && validCode(request.resource.data.inviteCode)
+        && getAfter(memberPath(groupId, request.auth.uid)).data.isAdmin == true
+        && getAfter(invitePath(request.resource.data.inviteCode)).data.groupId == groupId;
+      allow update: if isGroupAdmin(groupId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['inviteCode'])
+        && validCode(request.resource.data.inviteCode)
+        && getAfter(invitePath(request.resource.data.inviteCode)).data.groupId == groupId;
+
+      match /tasks/{taskId} {
+        allow read: if isGroupMember(groupId);
+        allow create: if isGroupAdmin(groupId)
+          && request.resource.data.keys().hasOnly(['title', 'category', 'createdAt'])
+          && request.resource.data.title is string
+          && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 120
+          && request.resource.data.category in ['DHIKR', 'SADAQAH', 'GOOD_DEED']
+          && request.resource.data.createdAt is int;
+      }
+
+      match /task_completions/{completionId} {
+        allow read: if isGroupMember(groupId);
+        allow create, update: if isGroupMember(groupId)
+          && request.resource.data.keys().hasOnly(['taskId', 'userId', 'completedAt'])
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.taskId is string
+          && completionId == request.resource.data.taskId + '_' + request.auth.uid
+          && request.resource.data.completedAt == request.time
+          && exists(/databases/$(database)/documents/groups/$(groupId)/tasks/$(request.resource.data.taskId));
+        allow delete: if isGroupMember(groupId) && resource.data.userId == request.auth.uid;
+      }
     }
 
-    match /invites/{inviteId} {
-       allow read, write: if isSignedIn() && isGroupAdmin(resource.data.groupId);
+    match /invites/{code} {
+      allow get: if isSignedIn() && validCode(code)
+        && (resource == null || get(groupPath(resource.data.groupId)).data.inviteCode == code);
+      allow create: if isSignedIn() && validCode(code)
+        && request.resource.data.keys().hasOnly(['groupId', 'groupName'])
+        && getAfter(groupPath(request.resource.data.groupId)).data.adminId == request.auth.uid
+        && getAfter(groupPath(request.resource.data.groupId)).data.inviteCode == code
+        && getAfter(groupPath(request.resource.data.groupId)).data.name == request.resource.data.groupName;
+      allow delete: if isGroupAdmin(resource.data.groupId);
     }
 
     match /group_members/{memberId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
-      allow delete: if isSignedIn() && request.auth.uid == resource.data.userId; // Allow self-delete (leaving)
+      allow get: if isSignedIn()
+        && (resource == null || resource.data.userId == request.auth.uid || isGroupMember(resource.data.groupId));
+      allow list: if isSignedIn()
+        && (resource.data.userId == request.auth.uid || isGroupMember(resource.data.groupId));
+      allow create: if isSignedIn() && validMembership(memberId, request.resource.data)
+        && (isCreatingOwnGroup(request.resource.data) || hasValidInvite(request.resource.data));
+      allow delete: if isSignedIn() && request.auth.uid == resource.data.userId;
     }
 
     match /activity_logs/{logId} {
-      allow read: if isSignedIn() && isGroupMember(resource.data.groupId);
-      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow read: if isGroupMember(resource.data.groupId);
+      allow create: if isGroupMember(request.resource.data.groupId)
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['id', 'groupId', 'userId', 'userName', 'type', 'category', 'summary', 'timestamp']);
     }
 
     match /location_settings/{userId} {
@@ -46,14 +128,20 @@ service cloud.firestore {
     }
 
     match /location_last_point/{userId} {
-       allow write: if isSignedIn() && request.auth.uid == userId;
-       allow read: if isSignedIn() && isGroupMember(resource.data.groupId); 
+      allow write: if isSignedIn() && request.auth.uid == userId;
+      allow read: if isGroupMember(resource.data.groupId);
     }
-    
+
+    match /locations/{pointId} {
+      allow read: if isGroupMember(resource.data.groupId);
+      allow create, update: if isGroupMember(request.resource.data.groupId)
+        && request.resource.data.userId == request.auth.uid
+        && pointId == request.resource.data.groupId + '_' + request.auth.uid;
+    }
+
     match /meet_calls/{callId} {
-      allow read: if isSignedIn() && isGroupMember(resource.data.groupId);
-      allow create: if isSignedIn() && isGroupMember(request.resource.data.groupId);
-      allow update: if isSignedIn() && isGroupMember(resource.data.groupId);
+      allow read, update: if isGroupMember(resource.data.groupId);
+      allow create: if isGroupMember(request.resource.data.groupId);
     }
   }
 }

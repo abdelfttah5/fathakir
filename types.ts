@@ -111,3 +111,17 @@ declare global {
     }
   }
 }
+
+export type FamilyTaskCategory = 'DHIKR' | 'SADAQAH' | 'GOOD_DEED';
+
+export interface FamilyTask {
+  id: string;
+  title: string;
+  category: FamilyTaskCategory;
+  createdAt: number;
+}
+
+export interface TaskCompletion {
+  taskId: string;
+  userId: string;
+}

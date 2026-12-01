@@ -1,48 +1,21 @@
-# فَذَكِّر - Fathakkir (MVP V1)
+# فَذَكِّر
 
-تطبيق ويب للمجموعات الخاصة لتعزيز الذكر والورد والرواتب باطمئنان وخصوصية.
+تطبيق ويب للأذكار وقراءة القرآن، مع مجموعات خاصة للأسرة والأصدقاء.
 
-## Tech Stack
-- **Frontend:** React 18, TypeScript, Tailwind CSS
-- **Backend (Simulated/Ready):** Firebase Auth, Firestore
-- **AI Integration:** Google Gemini (for Smart Search)
+## التشغيل
 
-## Setup Instructions
+1. شغّل `npm ci`.
+2. انسخ `.env.example` إلى `.env.local` وأدخل إعدادات تطبيق الويب من **Firebase → Project settings → Your apps**. استخدم مشروع Firebase الحالي للاحتفاظ بالمجموعات السابقة.
+3. فعّل **Anonymous** في **Authentication → Sign-in method**، وأنشئ قاعدة **Cloud Firestore** إن لم توجد.
+4. انشر قواعد `firestore.rules` لنفس المشروع عبر Firebase Console أو `firebase deploy --only firestore:rules --project PROJECT_ID`. راجع القواعد الحالية قبل استبدالها إذا كان المشروع مشتركًا مع تطبيق آخر.
+5. شغّل `npm run dev` للتجربة، أو `npm run build` وارفع محتوى `dist` إلى مجلد موقع Hostinger. استخدم الرابط المنشور عند مشاركة الدعوة.
 
-1. **Install Dependencies**
-   If you are running this in a local Node environment (not just the XML output):
-   ```bash
-   npm create vite@latest fathakkir -- --template react-ts
-   cd fathakkir
-   npm install
-   npm install @google/genai firebase
-   ```
+يمكن استخدام الصفحات الفردية محليًا دون إعداد Firebase. يحتاج إنشاء المجموعات وتبادل الدعوات والمزامنة بين الأجهزة إلى إعداد Firebase وقواعد العضوية. يعتمد الدخول بالاسم على جلسة Firebase في المتصفح، لذلك فإن تسجيل الخروج أو مسح بيانات المتصفح قد يفقد المستخدم عضويته على ذلك الجهاز.
 
-2. **Environment Variables**
-   Create a `.env` file in the root:
-   ```
-   VITE_FIREBASE_API_KEY=your_key
-   VITE_FIREBASE_AUTH_DOMAIN=your_project.firebaseapp.com
-   VITE_GEMINI_API_KEY=your_gemini_key
-   ```
-   *Note: For the provided code to work in a pure browser environment (like the XML preview), we used dummy data and `localStorage` to simulate persistence.*
+## تجربة المجموعات
 
-3. **Running the App**
-   ```bash
-   npm run dev
-   ```
-
-## Features Implemented
-1. **Onboarding:** User creation and Group Join simulation.
-2. **Today Tab:** Progress tracking, Quick Actions modal, and Location Check-in (One-time share).
-3. **Dhikr Tab:** Digital counters with saving session logic.
-4. **Read Tab:** Quran index and a **Smart Search** feature using Gemini to answer questions with sources.
-5. **Group Tab:** Activity feed (mocked) and Google Meet scheduling interface.
-
-## Privacy & Security
-- No continuous background location tracking.
-- Visibility controls handled in logic (and backed by Firestore rules).
-- "Smart Search" uses Google Search Grounding to ensure accuracy of religious info.
-
-## Deployment
-This is a Single Page Application (SPA). It can be deployed to Vercel, Netlify, or Firebase Hosting.
+- افتح **مجموعاتي** وأنشئ مجموعة. من **الأعضاء** انسخ رابط الدعوة أو شاركه.
+- افتح الرابط في متصفح منفصل، أدخل الاسم ثم اختر **الانضمام إلى المجموعة**. يمكن أيضًا الانضمام بالرمز.
+- من **المهام**، يضيف المشرف تسبيحًا أو صدقة أو عملًا صالحًا. يسجّل كل عضو إنجازه، وتتحدّث القائمة لدى الأعضاء مباشرة.
+- من **النشاط**، يستطيع كل عضو تفعيل مشاركة أنشطته الجديدة للمجموعة النشطة. يسري الإعداد على هذا المتصفح، ويظل سجل المستخدم الشخصي محفوظًا محليًا.
+- عضويات المجموعات السابقة في Firestore تُحمّل مباشرة. على المشرف إنشاء رابط جديد للمجموعة إذا كانت تستخدم رمز الدعوة القديم.
