@@ -1,4 +1,3 @@
-
 import * as React from 'react';
 import { useState, useEffect } from 'react';
 import { Navigation } from './components/Navigation';
@@ -9,19 +8,23 @@ import QuranScreen from './screens/QuranScreen';
 import GroupScreen from './screens/GroupScreen';
 import OnboardingScreen from './screens/OnboardingScreen';
 import { User, Group, ActivityLog, ActivityType, LocationSettings, LocationPoint } from './types';
-import { 
-  subscribeToLogs, 
-  subscribeToMembers, 
-  subscribeToLocations, 
-  logActivityToFirestore,
-  updateLocationInFirestore,
-  logoutUser,
-  observeAuthState,
-  leaveGroupInFirestore,
-  getUserGroup // Added import
+import {
+  subscribeToLogs, subscribeToMembers, subscribeToLocations, logActivityToFirestore,
+  updateLocationInFirestore, logoutUser, observeAuthState, leaveGroupInFirestore, getUserGroups,
 } from './services/firebase';
 
-// FIX: Defined outside component to prevent re-mounting on every state change
+const privateSpace = { id: 'guest_space', name: 'مساحتي الخاصة', timezone: 'Asia/Muscat' };
+const personalLogKey = 'f_logs';
+
+function getPersonalLogs(userId: string): ActivityLog[] {
+  try {
+    const logs = JSON.parse(localStorage.getItem(personalLogKey) || '[]');
+    return logs.filter((log: ActivityLog) => log.userId === userId);
+  } catch {
+    return [];
+  }
+}
+
 const ScrollWrapper = ({ children }: { children?: React.ReactNode }) => (
   <div className="h-full overflow-y-auto no-scrollbar pb-20">
     {children}
@@ -30,355 +33,252 @@ const ScrollWrapper = ({ children }: { children?: React.ReactNode }) => (
 
 function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [group, setGroup] = useState<Group | null>(null);
-
-  const [activeTab, setActiveTab] = useState('today');
+  const [authReady, setAuthReady] = useState(false);
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [activeGroupId, setActiveGroupId] = useState('');
+  const [groupListLoading, setGroupListLoading] = useState(false);
+  const [groupListError, setGroupListError] = useState(false);
+  const [groupLoadAttempt, setGroupLoadAttempt] = useState(0);
+  const [showGroupForm, setShowGroupForm] = useState(false);
+  const [inviteCode, setInviteCode] = useState(() => new URLSearchParams(location.search).get('inviteCode')?.trim().toUpperCase() || null);
+  const [activeTab, setActiveTab] = useState(inviteCode ? 'group' : 'today');
   const [showInfoModal, setShowInfoModal] = useState(false);
-  const [showStartupDua, setShowStartupDua] = useState(true); 
+  const [showStartupDua, setShowStartupDua] = useState(true);
   const [isDarkMode, setIsDarkMode] = useState(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null); 
-  
-  // Invite Link State
-  const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(null);
-  const [pendingGroupData, setPendingGroupData] = useState<any | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [personalLogs, setPersonalLogs] = useState<ActivityLog[]>([]);
+  const [groupData, setGroupData] = useState<{ id: string; logs: ActivityLog[]; members: User[]; locations: LocationPoint[]; error: boolean }>();
+  const [leaving, setLeaving] = useState(false);
 
-  // Real-time Data State
-  const [logs, setLogs] = useState<ActivityLog[]>([]);
-  const [members, setMembers] = useState<User[]>([]);
-  const [locationPoints, setLocationPoints] = useState<LocationPoint[]>([]);
-  
-  // Local Settings
   const [locationSettings, setLocationSettings] = useState<LocationSettings>({
-    userId: '',
-    mode: 'OFF',
-    visibility: 'ALL',
-    selectedUserIds: [],
-    accuracy: 'APPROX',
-    pauseUntil: null
+    userId: '', mode: 'OFF', visibility: 'ALL', selectedUserIds: [], accuracy: 'APPROX', pauseUntil: null,
   });
-
   const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
 
-  // 0. Check URL for Invite Code
+  const group = groups.find(item => item.id === activeGroupId);
+  const data = group && groupData?.id === group.id ? groupData : undefined;
+  const shareKey = user && group ? `fathakkir_share_${user.id}_${group.id}` : null;
+  const [sharing, setSharing] = useState<{ key: string; enabled: boolean }>();
+  const sharingEnabled = !!shareKey && (sharing?.key === shareKey ? sharing.enabled : localStorage.getItem(shareKey) === 'true');
+
+  useEffect(() => observeAuthState(account => {
+    setUser(account);
+    setAuthReady(true);
+  }), []);
+
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get('inviteCode');
-    const dataStr = params.get('d'); 
+    if (!user) return;
+    const uid = user.id;
+    let cancelled = false;
+    setPersonalLogs(getPersonalLogs(uid));
+    setGroupListLoading(true);
+    setGroupListError(false);
+    getUserGroups(uid).then(items => {
+      if (cancelled) return;
+      const selected = localStorage.getItem(`fathakkir_group_${uid}`);
+      setGroups(items);
+      setActiveGroupId(items.find(item => item.id === selected)?.id || items[0]?.id || '');
+    }).catch(error => {
+      console.error(error);
+      if (!cancelled) setGroupListError(true);
+    }).finally(() => {
+      if (!cancelled) setGroupListLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [user?.id, groupLoadAttempt]);
 
-    if (code) {
-      setPendingInviteCode(code);
-      if (dataStr) {
-        try {
-          const decodedStr = decodeURIComponent(atob(dataStr).split('').map(function(c) {
-              return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
-          }).join(''));
-
-          const decoded = JSON.parse(decodedStr);
-          if (decoded && decoded.id && decoded.name) {
-             setPendingGroupData(decoded);
-          }
-        } catch (e) {
-          console.error("Failed to parse group data from URL", e);
-        }
-      }
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
-  }, []);
-
-  // 1. Initial Auth & Persistence Check
   useEffect(() => {
-    const unsubscribe = observeAuthState(async (authState) => {
-      if (authState) {
-        const mappedUser: User = {
-            id: authState.uid || authState.id,
-            name: authState.displayName || authState.name || 'مستخدم',
-            email: authState.email || '',
-            isAdmin: authState.isAdmin || false,
-            isGuest: authState.isAnonymous || authState.isGuest || false,
-            privacySettings: authState.privacySettings || { showDetails: false, shareLocation: false },
-            avatar: authState.photoURL || authState.avatar
-        };
-
-        setUser(mappedUser);
-        setLocationSettings(prev => ({ ...prev, userId: mappedUser.id }));
-        
-        // CRITICAL FIX: Strategy to find Group
-        // 1. Try Local Storage first (Fastest)
-        // 2. If not found, Try Firestore (Source of Truth)
-        
-        const storedMembers = JSON.parse(localStorage.getItem('f_members') || '[]');
-        const membership = storedMembers.find((m: any) => m.userId === mappedUser.id);
-        
-        if (membership) {
-           const storedGroups = JSON.parse(localStorage.getItem('f_groups') || '[]');
-           const foundGroup = storedGroups.find((g: any) => g.id === membership.groupId);
-           if (foundGroup && foundGroup.id) {
-             setGroup(foundGroup);
-           } else {
-             // Membership exists locally but group data missing, fetch from server
-             const serverGroup = await getUserGroup(mappedUser.id);
-             setGroup(serverGroup || { id: 'guest_space', name: 'مساحتي الخاصة', timezone: 'Asia/Muscat' });
-           }
-        } else {
-           // Not found locally? Check server!
-           const serverGroup = await getUserGroup(mappedUser.id);
-           if (serverGroup) {
-             setGroup(serverGroup);
-             // Sync to local for next time
-             const newMems = [...storedMembers, { userId: mappedUser.id, groupId: serverGroup.id }];
-             localStorage.setItem('f_members', JSON.stringify(newMems));
-             
-             const storedGroups = JSON.parse(localStorage.getItem('f_groups') || '[]');
-             if (!storedGroups.find((g:any) => g.id === serverGroup.id)) {
-                storedGroups.push(serverGroup);
-                localStorage.setItem('f_groups', JSON.stringify(storedGroups));
-             }
-           } else {
-             setGroup({ id: 'guest_space', name: 'مساحتي الخاصة', timezone: 'Asia/Muscat' });
-           }
-        }
-
-      } else {
-        // Guest / Not Logged In
-        const storedGuest = localStorage.getItem('fathakkir_guest_fallback');
-        if (storedGuest) {
-           const guestUser = JSON.parse(storedGuest);
-           setUser(guestUser);
-           setGroup({ id: 'guest_space', name: 'مساحتي الخاصة', timezone: 'Asia/Muscat' });
-        } else {
-           // No user at all, wait for onboarding
-           setUser(null);
-           setGroup(null);
-        }
-      }
-    });
-    return () => unsubscribe();
-  }, []);
-
-  // 2. Real-time Subscriptions
-  useEffect(() => {
-    if (!group?.id || group.id === 'guest_space') {
-       // Clear real-time data if no valid group
-       setMembers([]);
-       setLogs([]);
-       setLocationPoints([]);
-       return;
-    }
-    
-    // Safety: ensure we have a valid group ID string
-    const groupId = group.id.toString();
-
-    // Only subscribe to members if it's a real group
-    const unsubMembers = subscribeToMembers(groupId, (fetchedMembers) => {
-        setMembers(fetchedMembers || []);
-    });
-
-    const unsubLogs = subscribeToLogs(groupId, (fetchedLogs) => {
-        setLogs(fetchedLogs || []);
-    });
-
-    const unsubLocs = subscribeToLocations(groupId, (fetchedPoints) => {
-        setLocationPoints(fetchedPoints || []);
-    });
-
-    return () => {
-      unsubMembers();
-      unsubLogs();
-      unsubLocs();
+    if (!group) return;
+    const id = group.id;
+    const empty = { id, members: [], logs: [], locations: [], error: false };
+    setGroupData(empty);
+    const fail = (error: Error) => {
+      console.error(error);
+      setGroupData(previous => ({ ...(previous?.id === id ? previous : empty), error: true }));
     };
+    const unsubMembers = subscribeToMembers(id, members => setGroupData(previous => ({ ...(previous?.id === id ? previous : empty), members })), fail);
+    const unsubLogs = subscribeToLogs(id, logs => setGroupData(previous => ({ ...(previous?.id === id ? previous : empty), logs })), fail);
+    const unsubLocations = subscribeToLocations(id, locations => setGroupData(previous => ({ ...(previous?.id === id ? previous : empty), locations })), fail);
+    return () => { unsubMembers(); unsubLogs(); unsubLocations(); };
   }, [group?.id]);
 
-  const handleLogin = (newUser: User, newGroup: Group) => {
-    setUser(newUser);
-    setGroup(newGroup);
-    setLocationSettings(prev => ({ ...prev, userId: newUser.id }));
-    if (!newUser.isGuest) {
-        localStorage.removeItem('fathakkir_guest_fallback');
-    }
-    setActiveTab('group'); 
-  };
+  useEffect(() => {
+    if (!toastMsg) return;
+    const timeout = setTimeout(() => setToastMsg(null), 3500);
+    return () => clearTimeout(timeout);
+  }, [toastMsg]);
 
-  const handleLogout = async () => {
-    if (window.confirm("اللهم اغفر لوالدي وارحمهما كما ربياني صغيرا \n\nهل أنت متأكد من الخروج؟")) {
+  function updateGroupSelection(id: string) {
+    if (!user) return;
+    setActiveGroupId(id);
+    if (id !== activeGroupId) setLocationSettings(previous => ({ ...previous, mode: 'OFF' }));
+    localStorage.setItem(`fathakkir_group_${user.id}`, id);
+  }
+
+  function dismissGroupForm() {
+    if (inviteCode) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('inviteCode');
+      url.searchParams.delete('d');
+      window.history.replaceState(null, '', url);
+      setInviteCode(null);
+    }
+    setShowGroupForm(false);
+  }
+
+  function handleGroup(next: Group) {
+    setGroups(previous => [...previous.filter(item => item.id !== next.id), next]);
+    updateGroupSelection(next.id);
+    dismissGroupForm();
+    setActiveTab('group');
+  }
+
+  async function handleLogout() {
+    if (window.confirm('هل أنت متأكد من تسجيل الخروج؟ إذا كنت تستخدم الاسم فقط فقد تفقد الوصول إلى مجموعاتك.')) {
       await logoutUser();
       localStorage.removeItem('fathakkir_guest_fallback');
       window.location.reload();
     }
-  };
+  }
 
-  const handleLeaveGroup = async () => {
-    if (user && group && group.id !== 'guest_space') {
-       await leaveGroupInFirestore(user.id, group.id);
-       
-       const members = JSON.parse(localStorage.getItem('f_members') || '[]');
-       const newMembers = members.filter((m: any) => m.userId !== user.id);
-       localStorage.setItem('f_members', JSON.stringify(newMembers));
-       
-       setGroup({ id: 'guest_space', name: 'مساحتي الخاصة', timezone: 'Asia/Muscat' });
-       setActiveTab('group');
+  async function handleLeaveGroup() {
+    if (!user || !group || leaving) return;
+    setLeaving(true);
+    try {
+      await leaveGroupInFirestore(user.id, group.id);
+      const next = groups.filter(item => item.id !== group.id);
+      setGroups(next);
+      updateGroupSelection(next[0]?.id || '');
+    } catch (error) {
+      console.error(error);
+      setToastMsg('تعذرت مغادرة المجموعة. حاول مرة أخرى.');
+    } finally {
+      setLeaving(false);
     }
-  };
+  }
 
-  const handleResetData = () => {
-    if(window.confirm("تحذير: سيتم مسح جميع بيانات التطبيق المحلية وإعادته لحالته الأصلية. هل أنت متأكد؟")) {
+  function handleResetData() {
+    if (window.confirm('تحذير: سيتم مسح جميع بيانات التطبيق المحلية وإعادته لحالته الأصلية. هل أنت متأكد؟')) {
       localStorage.clear();
       window.location.reload();
     }
-  };
+  }
 
-  const showToast = (msg: string) => {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg(null), 3000);
-  };
-
-  const addLog = async (type: ActivityType, summary: string, details?: string, category?: any) => {
-    const targetGroupId = group?.id || 'guest_space';
-
-    if (!user) {
-        console.error("User missing during addLog");
-        return;
-    }
-
-    const newLog: ActivityLog = {
-      id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      userId: user.id,
-      userName: user.name,
-      type,
-      summary,
-      details,
-      category,
-      timestamp: Date.now(),
+  async function addLog(type: ActivityType, summary: string, details?: string, category?: ActivityLog['category']) {
+    if (!user) return;
+    const log: ActivityLog = {
+      id: crypto.randomUUID(), userId: user.id, userName: user.name, type,
+      summary, details, category, timestamp: Date.now(),
     };
-    
     try {
-      await logActivityToFirestore(targetGroupId, newLog);
-      
-      let successMsg = "✅ تم تسجيل النشاط";
-      if (type === ActivityType.PRAYER) {
-          successMsg = "✅ تم تسجيل الصلاة";
-      } else if (type === ActivityType.GOOD_DEED) {
-          successMsg = "✅ تم تسجيل العمل الصالح";
+      const all: ActivityLog[] = JSON.parse(localStorage.getItem(personalLogKey) || '[]');
+      localStorage.setItem(personalLogKey, JSON.stringify([...all, log]));
+      setPersonalLogs(previous => [...previous, log]);
+    } catch (error) {
+      console.error(error);
+      setToastMsg('تعذر حفظ النشاط على هذا الجهاز.');
+      return;
+    }
+    if (group && sharingEnabled) {
+      try {
+        await logActivityToFirestore(group.id, log);
+      } catch (error) {
+        console.error(error);
+        setToastMsg('حُفظ النشاط على جهازك. تعذرت مشاركته مع المجموعة.');
+        return;
       }
-
-      showToast(successMsg);
-    } catch (e) {
-      console.error("Failed to add log:", e);
     }
-  };
+    setToastMsg('✅ تم تسجيل النشاط');
+  }
 
-  const updateLocationSettings = (newSettings: Partial<LocationSettings>) => {
-    setLocationSettings(prev => ({ ...prev, ...newSettings }));
-  };
-
-  const updateMyLocation = async (lat: number, lng: number, accuracyLabel: 'تقريبي' | 'دقيق') => {
-    if (!user || !group || group.id === 'guest_space') return; 
-
-    const point: LocationPoint = {
-      userId: user.id,
-      lat,
-      lng,
-      accuracyLabel,
-      timestamp: Date.now()
-    };
-    
-    await updateLocationInFirestore(group.id, point);
-  };
-
-  const renderScreen = () => {
-    // 1. Initial Loading
-    if (user === null && group === null) {
-       // We are waiting for auth check or we are in a 'not logged in' state that should show onboarding if explicit
-       // But if we are just loading:
-       return (
-          <ScrollWrapper>
-             <OnboardingScreen 
-                 onComplete={handleLogin} 
-                 initialInviteCode={pendingInviteCode}
-                 initialGroupData={pendingGroupData}
-               />
-          </ScrollWrapper>
-       );
+  async function updateMyLocation(lat: number, lng: number, accuracyLabel: 'تقريبي' | 'دقيق') {
+    if (!user || !group) return;
+    try {
+      const round = (coordinate: number) => accuracyLabel === 'تقريبي' ? Math.round(coordinate * 100) / 100 : coordinate;
+      await updateLocationInFirestore(group.id, {
+        userId: user.id, lat: round(lat), lng: round(lng), accuracyLabel, timestamp: Date.now(),
+      });
+    } catch (error) {
+      console.error(error);
+      setToastMsg('تعذرت مشاركة الموقع.');
     }
-    
-    if (user && !group) {
-        // Logged in but fetching group
-        return (
-         <div className="h-full flex items-center justify-center">
-            <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
-         </div>
-       );
+  }
+
+  function renderScreen() {
+    if (!authReady || (activeTab === 'group' && user && groupListLoading)) {
+      return <p role="status" className="p-6 text-center">جارٍ التحميل…</p>;
     }
-
-    const safeGroup = group || { id: 'guest_space', name: 'تحميل...', timezone: 'Asia/Muscat' };
-
+    if (!user || (activeTab === 'group' && (inviteCode || showGroupForm))) {
+      return (
+        <ScrollWrapper>
+          <OnboardingScreen
+            key={inviteCode || 'groups'} user={user} inviteCode={inviteCode} isDarkMode={isDarkMode}
+            onLogin={setUser} onGroup={handleGroup} onClose={dismissGroupForm}
+          />
+        </ScrollWrapper>
+      );
+    }
     switch (activeTab) {
-      case 'today': 
+      case 'today':
         return (
           <ScrollWrapper>
-            <TodayScreen 
-              user={user!} 
-              group={safeGroup}
-              logs={logs} 
-              addLog={addLog}
-              members={members}
-              locationSettings={locationSettings}
-              updateLocationSettings={updateLocationSettings}
-              updateMyLocation={updateMyLocation}
-              onNavigate={setActiveTab}
-              isDarkMode={isDarkMode}
+            <TodayScreen
+              user={user} group={group || privateSpace} logs={personalLogs} members={data?.members || []}
+              addLog={addLog} locationSettings={locationSettings}
+              updateLocationSettings={settings => setLocationSettings(previous => ({ ...previous, ...settings }))}
+              updateMyLocation={updateMyLocation} onNavigate={setActiveTab} isDarkMode={isDarkMode}
             />
           </ScrollWrapper>
         );
-      case 'dhikr': 
+      case 'dhikr':
+        return <ScrollWrapper><DhikrScreen user={user} addLog={addLog} isDarkMode={isDarkMode} /></ScrollWrapper>;
+      case 'read':
+        return <QuranScreen user={user} addLog={addLog} isDarkMode={isDarkMode} />;
+      case 'group':
         return (
           <ScrollWrapper>
-            <DhikrScreen user={user!} addLog={addLog} isDarkMode={isDarkMode} />
+            <div dir="rtl" className="px-4 pt-4 space-y-3">
+              {groupListError && (
+                <div role="alert" className="rounded-xl border p-3 text-sm">
+                  تعذر تحميل مجموعاتك. <button onClick={() => setGroupLoadAttempt(previous => previous + 1)} className="underline font-bold">إعادة المحاولة</button>
+                </div>
+              )}
+              {group && (
+                <label className="block text-sm font-bold">
+                  مجموعاتي
+                  <select value={group.id} onChange={event => updateGroupSelection(event.target.value)} disabled={leaving}
+                    className={`mt-2 w-full rounded-xl border p-3 ${isDarkMode ? 'bg-slate-800 border-slate-600' : 'bg-white border-slate-200'}`}>
+                    {groups.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
+                  </select>
+                </label>
+              )}
+              <button onClick={() => setShowGroupForm(true)} className="w-full rounded-xl border border-emerald-500 p-3 text-sm font-bold">
+                إنشاء مجموعة أو الانضمام إليها
+              </button>
+              {data?.error && <p role="alert" className="text-sm text-red-500">تعذّر تحميل بعض بيانات المجموعة.</p>}
+            </div>
+            {group && (
+              <GroupScreen
+                key={group.id} user={user} group={group} members={data?.members || []} logs={data?.logs || []}
+                locationPoints={data?.locations || []}
+                googleAccessToken={googleAccessToken} setGoogleAccessToken={setGoogleAccessToken}
+                onLeaveGroup={handleLeaveGroup} leaving={leaving} isDarkMode={isDarkMode}
+                sharingEnabled={sharingEnabled}
+                onShareChange={enabled => {
+                  if (!shareKey) return;
+                  localStorage.setItem(shareKey, String(enabled));
+                  setSharing({ key: shareKey, enabled });
+                }}
+                onInviteChanged={code => setGroups(previous => previous.map(item =>
+                  item.id === group.id ? { ...item, inviteCode: code } : item
+                ))}
+              />
+            )}
           </ScrollWrapper>
         );
-      case 'read': 
-        return <QuranScreen user={user!} addLog={addLog} isDarkMode={isDarkMode} />;
-      case 'group': 
-        if (safeGroup.id === 'guest_space') {
-           return (
-            <ScrollWrapper>
-               <OnboardingScreen 
-                 onComplete={handleLogin} 
-                 initialInviteCode={pendingInviteCode}
-                 initialGroupData={pendingGroupData}
-               />
-            </ScrollWrapper>
-           );
-        }
-        return (
-          <ScrollWrapper>
-            <GroupScreen 
-              user={user!} 
-              group={safeGroup} 
-              members={members} 
-              logs={logs} 
-              locationPoints={locationPoints}
-              googleAccessToken={googleAccessToken}
-              setGoogleAccessToken={setGoogleAccessToken}
-              onLeaveGroup={handleLeaveGroup}
-              isDarkMode={isDarkMode}
-            />
-          </ScrollWrapper>
-        );
-      default: 
+      default:
         return null;
     }
-  };
-
-  // If we are strictly initializing auth
-  if (user === null && group === null && localStorage.getItem('fathakkir_session_user')) {
-      return (
-      <div className="h-[100dvh] flex items-center justify-center bg-sky-50">
-        <div className="flex flex-col items-center animate-pulse">
-           <div className="w-16 h-16 bg-sky-200 rounded-full mb-4"></div>
-           <p className="text-sky-700 font-bold">جاري التحميل...</p>
-        </div>
-      </div>
-    );
   }
 
   const safeName = user?.name || 'مستخدم';

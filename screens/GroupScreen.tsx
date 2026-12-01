@@ -3,7 +3,8 @@ import * as React from 'react';
 import { useState } from 'react';
 import { User, Group, ActivityLog, LocationPoint } from '../types';
 import { createGoogleMeetEvent } from '../services/api';
-import { updateGroupCode, subscribeToMembers } from '../services/firebase';
+import { isInviteCode, updateGroupCode } from '../services/firebase';
+import FamilyTasks from '../components/FamilyTasks';
 
 interface GroupScreenProps {
   user: User;
@@ -13,66 +14,46 @@ interface GroupScreenProps {
   locationPoints: LocationPoint[];
   googleAccessToken: string | null;
   setGoogleAccessToken: (token: string) => void;
-  onLeaveGroup?: () => void;
+  onLeaveGroup: () => void;
+  leaving: boolean;
+  sharingEnabled: boolean;
+  onShareChange: (enabled: boolean) => void;
+  onInviteChanged: (code: string) => void;
   isDarkMode?: boolean;
 }
 
 const GroupScreen: React.FC<GroupScreenProps> = ({ 
-  user, group, members, logs, locationPoints, googleAccessToken, setGoogleAccessToken, onLeaveGroup, isDarkMode = false
+  user, group, members, logs, locationPoints, onLeaveGroup, leaving,
+  sharingEnabled, onShareChange, onInviteChanged, isDarkMode = false,
 }) => {
-  // SAFETY CHECK
-  if (!user || !group) {
-    return (
-      <div className="p-8 text-center opacity-50">
-        <div className="w-8 h-8 border-4 border-current border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
-        جاري تحميل بيانات المجموعة...
-      </div>
-    );
+  const [subTab, setSubTab] = useState<'tasks' | 'activity' | 'members' | 'locations' | 'meet'>('tasks');
+  const [isScheduling, setIsScheduling] = useState(false);
+  const [savingInvite, setSavingInvite] = useState(false);
+  const [inviteMessage, setInviteMessage] = useState('');
+  const isAdmin = group.adminId === user.id;
+  const inviteCode = group.inviteCode && isInviteCode(group.inviteCode) ? group.inviteCode : null;
+
+  async function handleGenerateInvite() {
+    if (savingInvite || (inviteCode && !window.confirm('إنشاء رابط جديد يلغي رابط الدعوة الحالي. هل تريد المتابعة؟'))) return;
+    setSavingInvite(true);
+    setInviteMessage('');
+    try {
+      onInviteChanged(await updateGroupCode(group.id));
+      setInviteMessage('رابط الدعوة الجديد جاهز للمشاركة.');
+    } catch (error) {
+      console.error(error);
+      setInviteMessage('تعذر إنشاء رابط الدعوة. حاول مرة أخرى.');
+    } finally {
+      setSavingInvite(false);
+    }
   }
 
-  const [subTab, setSubTab] = useState<'activity' | 'members' | 'locations' | 'meet'>('activity');
-  const [inviteCode, setInviteCode] = useState<string | null>(group.inviteCode || null);
-  const [isScheduling, setIsScheduling] = useState(false);
-  const [localMembers, setLocalMembers] = useState<User[]>(members);
-
-  React.useEffect(() => {
-    setLocalMembers(members);
-  }, [members]);
-
-  const isAdmin = user.isAdmin || (group.id && user.id === group.adminId);
-  const safeGroupId = group.id ? group.id.toString() : 'unknown';
-  const displayId = safeGroupId.length > 8 ? safeGroupId.substring(0, 8) : safeGroupId;
-
-  // --- LOGIC ---
-  const handleGenerateInvite = async () => {
-    if (!isAdmin) return;
-    const newCode = Math.random().toString(36).substring(2, 8).toUpperCase();
-    setInviteCode(newCode);
-    if (group.id) {
-        await updateGroupCode(group.id, newCode);
-    }
-    alert(`تم إنشاء وحفظ رمز الدعوة: ${newCode}`);
-  };
-
-  const getFullInviteLink = () => {
-    if (!inviteCode) return "";
-    
-    const rawData = JSON.stringify({ 
-      id: group.id, 
-      name: group.name, 
-      inviteCode: inviteCode,
-      adminName: user.name, 
-      adminId: user.id      
-    });
-
-    // Robust encoding for Arabic characters
-    const groupPayload = btoa(encodeURIComponent(rawData).replace(/%([0-9A-F]{2})/g,
-        function toSolidBytes(match, p1) {
-            return String.fromCharCode(parseInt(p1, 16));
-    }));
-
-    return `${window.location.origin}${window.location.pathname}?inviteCode=${inviteCode}&d=${groupPayload}`;
-  };
+  function getFullInviteLink() {
+    if (!inviteCode) return '';
+    const url = new URL(window.location.pathname, window.location.origin);
+    url.searchParams.set('inviteCode', inviteCode);
+    return url.href;
+  }
 
   const handleCopyLinkOnly = async () => {
     const link = getFullInviteLink();
@@ -82,19 +63,10 @@ const GroupScreen: React.FC<GroupScreenProps> = ({
     }
 
     try {
-        await navigator.clipboard.writeText(link);
-        alert("تم نسخ الرابط الكامل للحافظة 📋");
-    } catch (err) {
-        // Fallback
-        const textArea = document.createElement("textarea");
-        textArea.value = link;
-        textArea.style.position = "fixed";
-        document.body.appendChild(textArea);
-        textArea.focus();
-        textArea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textArea);
-        alert("تم نسخ الرابط الكامل للحافظة 📋");
+      await navigator.clipboard.writeText(link);
+      setInviteMessage('تم نسخ رابط الدعوة.');
+    } catch {
+      setInviteMessage('انسخ الرابط من الحقل الظاهر أدناه.');
     }
   };
 
@@ -122,10 +94,6 @@ const GroupScreen: React.FC<GroupScreenProps> = ({
     }
   };
 
-  const handleManualRefreshMembers = () => {
-     if (group.id) alert("جاري تحديث القائمة... تأكد من اتصال الإنترنت.");
-  };
-
   const handleCreateMeet = async (type: 'NOW' | 'SCHEDULED') => {
     setIsScheduling(true);
     const startTime = new Date().toISOString();
@@ -145,12 +113,6 @@ const GroupScreen: React.FC<GroupScreenProps> = ({
 
   const handleLeave = () => {
     if (confirm("هل أنت متأكد من مغادرة المجموعة؟ ستفقد الوصول إلى النشاط والمواقع.")) {
-       if (onLeaveGroup) onLeaveGroup();
-    }
-  };
-
-  const handleCreateNew = () => {
-    if (confirm("لإنشاء مجموعة جديدة، يجب عليك مغادرة المجموعة الحالية أولاً. هل تريد المتابعة؟")) {
        if (onLeaveGroup) onLeaveGroup();
     }
   };
@@ -177,26 +139,33 @@ const GroupScreen: React.FC<GroupScreenProps> = ({
   const safeLogs = Array.isArray(logs) ? logs : [];
 
   return (
-    <div className="p-4">
-      <div className="flex items-center justify-between mb-6">
-        <h2 className={`text-xl font-bold ${theme.text}`}>{group.name || 'مجموعة'}</h2>
-        <span className={`text-xs px-2 py-1 rounded ${isDarkMode ? 'bg-[#333] text-gray-400' : 'bg-slate-100 text-slate-500'}`}>{displayId}...</span>
-      </div>
+    <div dir="rtl" className="p-4">
 
       {/* Tabs */}
       <div className={`flex p-1 rounded-xl mb-6 overflow-x-auto no-scrollbar ${theme.tabBar}`}>
-        <button onClick={() => setSubTab('activity')} className={`flex-1 min-w-[70px] py-2 text-sm font-bold rounded-lg transition-all ${subTab === 'activity' ? theme.tabActive : theme.tabInactive}`}>النشاط</button>
-        <button onClick={() => setSubTab('members')} className={`flex-1 min-w-[70px] py-2 text-sm font-bold rounded-lg transition-all ${subTab === 'members' ? theme.tabActive : theme.tabInactive}`}>الأعضاء</button>
-        <button onClick={() => setSubTab('locations')} className={`flex-1 min-w-[70px] py-2 text-sm font-bold rounded-lg transition-all ${subTab === 'locations' ? theme.tabActive : theme.tabInactive}`}>مواقع</button>
-        <button onClick={() => setSubTab('meet')} className={`flex-1 min-w-[70px] py-2 text-sm font-bold rounded-lg transition-all ${subTab === 'meet' ? theme.tabActive : theme.tabInactive}`}>مكالمة</button>
+        <button onClick={() => setSubTab('tasks')} className={`flex-1 min-w-[58px] py-2 text-sm font-bold rounded-lg ${subTab === 'tasks' ? theme.tabActive : theme.tabInactive}`}>المهام</button>
+        <button onClick={() => setSubTab('activity')} className={`flex-1 min-w-[58px] py-2 text-sm font-bold rounded-lg transition-all ${subTab === 'activity' ? theme.tabActive : theme.tabInactive}`}>النشاط</button>
+        <button onClick={() => setSubTab('members')} className={`flex-1 min-w-[58px] py-2 text-sm font-bold rounded-lg transition-all ${subTab === 'members' ? theme.tabActive : theme.tabInactive}`}>الأعضاء</button>
+        <button onClick={() => setSubTab('locations')} className={`flex-1 min-w-[58px] py-2 text-sm font-bold rounded-lg transition-all ${subTab === 'locations' ? theme.tabActive : theme.tabInactive}`}>مواقع</button>
+        <button onClick={() => setSubTab('meet')} className={`flex-1 min-w-[58px] py-2 text-sm font-bold rounded-lg transition-all ${subTab === 'meet' ? theme.tabActive : theme.tabInactive}`}>مكالمة</button>
       </div>
+
+      {subTab === 'tasks' && <FamilyTasks groupId={group.id} userId={user.id} members={members} isAdmin={isAdmin} isDarkMode={isDarkMode} />}
 
       {/* ACTIVITY */}
       {subTab === 'activity' && (
         <div className="space-y-4">
+          <label className={`flex items-start gap-3 rounded-xl border p-4 ${theme.card}`}>
+            <input className="mt-1 h-4 w-4 accent-emerald-600" type="checkbox" checked={sharingEnabled}
+              onChange={event => onShareChange(event.target.checked)} />
+            <span>
+              <span className="block text-sm font-bold">مشاركة أنشطتي الجديدة مع هذه المجموعة</span>
+              <span className={`block mt-1 text-xs ${theme.subText}`}>تُشارك عناوين الأذكار والعبادات والأعمال التي تسجّلها وأنت في هذه المجموعة.</span>
+            </span>
+          </label>
           {safeLogs.length === 0 ? (
             <div className={`text-center py-8 rounded-xl border border-dashed ${theme.emptyState}`}>
-               لا يوجد نشاط اليوم بعد.
+               لا يوجد نشاط مشترك بعد.
             </div>
           ) : (
             safeLogs.map((log) => (
@@ -224,11 +193,11 @@ const GroupScreen: React.FC<GroupScreenProps> = ({
             ℹ️ تعرض هنا المواقع الأخيرة للأعضاء الذين سمحوا بمشاركة موقعهم معك.
           </div>
           
-          {localMembers.filter(m => m.id !== user.id).length === 0 && (
+          {members.filter(m => m.id !== user.id).length === 0 && (
              <p className={`text-center py-4 ${theme.subText}`}>لا يوجد أعضاء آخرون.</p>
           )}
 
-          {localMembers.map(m => {
+          {members.map(m => {
              const loc = locationPoints.find(p => p.userId === m.id);
              if (!loc && m.id !== user.id) return null; 
              
@@ -266,13 +235,9 @@ const GroupScreen: React.FC<GroupScreenProps> = ({
       {/* MEMBERS */}
       {subTab === 'members' && (
         <div className="space-y-4">
-           {/* Member Header & Refresh */}
-           <div className="flex justify-between items-center mb-2">
-              <h3 className={`font-bold ${theme.text}`}>قائمة العائلة ({localMembers.length})</h3>
-              <button onClick={handleManualRefreshMembers} className={`text-xs px-3 py-1 rounded-lg border ${theme.inactiveBtn}`}>🔄 تحديث</button>
-           </div>
+           <h3 className={`font-bold ${theme.text}`}>أعضاء المجموعة ({members.length})</h3>
 
-           {localMembers.length <= 1 && (
+           {members.length <= 1 && (
              <div className={`p-6 border rounded-xl text-center ${isDarkMode ? 'bg-[#2a2a2a] border-[#333]' : 'bg-slate-50 border-slate-100'}`}>
                <div className="text-4xl mb-3">👋</div>
                <p className={`font-bold mb-2 ${theme.text}`}>المجموعة هادئة!</p>
@@ -280,7 +245,7 @@ const GroupScreen: React.FC<GroupScreenProps> = ({
              </div>
            )}
            <div className="space-y-2">
-             {localMembers.map(m => (
+             {members.map(m => (
                <div key={m.id || Math.random()} className={`flex items-center gap-3 p-3 rounded-xl border ${theme.card}`}>
                   <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold ${isDarkMode ? 'bg-emerald-900/50 text-emerald-400' : 'bg-emerald-100 text-emerald-700'}`}>{m.name ? m.name[0] : '?'}</div>
                   <span className={`font-bold ${theme.text}`}>{m.name} {m.id === user.id ? '(أنت)' : ''}</span>
@@ -289,60 +254,34 @@ const GroupScreen: React.FC<GroupScreenProps> = ({
              ))}
            </div>
            
-           {/* Admin & Invites */}
-           {(isAdmin || inviteCode) && (
-             <div className={`mt-8 pt-6 border-t ${isDarkMode ? 'border-[#333]' : 'border-slate-200'}`}>
-               <h3 className={`font-bold mb-3 ${theme.text}`}>إدارة الدعوات</h3>
-               {inviteCode ? (
-                 <div className={`p-4 rounded-xl text-center ${isDarkMode ? 'bg-[#2a2a2a]' : 'bg-slate-50'}`}>
-                   <p className={`text-xs mb-1 ${theme.subText}`}>رمز الانضمام</p>
-                   <p className={`text-3xl font-mono font-bold tracking-widest mb-4 select-all ${theme.text}`}>{inviteCode}</p>
-                   
+           {isAdmin && (
+             <section className={`mt-8 space-y-3 rounded-xl border p-4 ${theme.card}`}>
+               <h3 className="font-bold">دعوة الأسرة أو الأصدقاء</h3>
+               {inviteCode && (
+                 <>
+                   <label className="block text-sm">
+                     رابط الدعوة
+                     <input dir="ltr" readOnly value={getFullInviteLink()} onFocus={event => event.target.select()}
+                       className={`mt-1 w-full rounded-lg border p-2 text-xs ${theme.inactiveBtn}`} />
+                   </label>
                    <div className="grid grid-cols-2 gap-2">
-                       <button 
-                          onClick={handleShareLink} 
-                          className={`py-3 rounded-xl font-bold text-xs shadow-sm flex items-center justify-center gap-2 ${isDarkMode ? 'bg-emerald-700 text-white' : 'bg-emerald-600 text-white'}`}
-                       >
-                          📤 مشاركة الرابط
-                       </button>
-                       <button 
-                          onClick={handleCopyLinkOnly} 
-                          className={`py-3 rounded-xl font-bold text-xs border flex items-center justify-center gap-2 ${isDarkMode ? 'bg-[#333] border-[#444] text-white' : 'bg-white border-slate-300 text-slate-700'}`}
-                       >
-                          🔗 نسخ الرابط
-                       </button>
+                     <button onClick={handleShareLink} className="rounded-xl bg-emerald-700 p-2 text-sm font-bold text-white">مشاركة الرابط</button>
+                     <button onClick={handleCopyLinkOnly} className="rounded-xl border p-2 text-sm font-bold">نسخ الرابط</button>
                    </div>
-                   <button 
-                      onClick={() => { navigator.clipboard.writeText(inviteCode); alert('تم نسخ الرمز'); }} 
-                      className={`w-full mt-2 py-3 rounded-xl text-xs font-bold border active:scale-95 ${isDarkMode ? 'bg-[#333] border-[#444] text-gray-400' : 'bg-white border-slate-300 text-slate-500'}`}
-                   >
-                      نسخ الرمز فقط
-                   </button>
-
-                   <p className={`text-[10px] mt-3 ${theme.subText}`}>أخبر عائلتك بتحميل التطبيق واختيار "انضمام لمجموعة" ثم إدخال هذا الرمز.</p>
-                 </div>
-               ) : (
-                 <button onClick={handleGenerateInvite} className={`w-full py-3 rounded-xl font-bold shadow-lg ${isDarkMode ? 'bg-emerald-700 text-white shadow-emerald-900/50' : 'bg-slate-800 text-white shadow-slate-300'}`}>✨ إنشاء رمز دعوة الآن</button>
+                   <p className={`text-xs break-all ${theme.subText}`}>رمز الانضمام <bdi className="font-mono select-all">{inviteCode}</bdi></p>
+                 </>
                )}
-             </div>
+               <button onClick={handleGenerateInvite} disabled={savingInvite} className="w-full rounded-xl border p-2 text-sm font-bold disabled:opacity-50">
+                 {savingInvite ? 'جارٍ الحفظ…' : inviteCode ? 'تجديد الرابط' : 'إنشاء رابط دعوة'}
+               </button>
+               {inviteMessage && <p role="status" className="text-sm">{inviteMessage}</p>}
+             </section>
            )}
 
-           {/* Separate Buttons for Leave and Create */}
-           <div className="mt-8 flex flex-col gap-3">
-              <button 
-                onClick={handleCreateNew}
-                className={`w-full py-3 rounded-xl font-bold border transition-colors text-sm flex items-center justify-center gap-2 ${isDarkMode ? 'bg-emerald-900/40 border-emerald-800 text-emerald-400' : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'}`}
-              >
-                <span>✨</span> إنشاء مجموعة جديدة
-              </button>
-
-              <button 
-                onClick={handleLeave}
-                className="w-full py-3 rounded-xl font-bold text-red-500 border border-red-200 hover:bg-red-50 transition-colors text-sm"
-              >
-                مغادرة المجموعة
-              </button>
-           </div>
+           <button onClick={handleLeave} disabled={leaving}
+             className="w-full rounded-xl border border-red-200 p-3 text-sm font-bold text-red-500 disabled:opacity-50">
+             {leaving ? 'جارٍ المغادرة…' : 'مغادرة المجموعة'}
+           </button>
         </div>
       )}
 

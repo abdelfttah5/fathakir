@@ -11,7 +11,7 @@ export const Navigation: React.FC<NavigationProps> = ({ activeTab, onTabChange }
     { id: 'today', label: 'اليوم', icon: '📅' },
     { id: 'dhikr', label: 'أذكار', icon: '📿' },
     { id: 'read', label: 'القرآن الكريم', icon: '📖' },
-    { id: 'group', label: 'المجموعة', icon: '👥' },
+    { id: 'group', label: 'مجموعاتي', icon: '👥' },
   ];
 
   return (
